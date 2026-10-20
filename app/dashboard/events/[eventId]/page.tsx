@@ -22,12 +22,18 @@ export default async function EventAttendeesPage({ params }: Props) {
 
   const { data: event } = await svc
     .from("events")
-    .select("id, name, event_date, event_time, location, location_url, slug, description, capacity, price, status")
+    .select("id, name, event_date, event_time, location, location_url, slug, description, capacity, price, pass_processing_fee, status")
     .eq("id", eventId)
     .eq("community_id", community.id)
     .single();
 
   if (!event) notFound();
+
+  const { data: host } = await svc
+    .from("hosts")
+    .select("stripe_charges_enabled")
+    .eq("id", user.id)
+    .single();
 
   const { data: bookings } = await svc
     .from("bookings")
@@ -41,6 +47,8 @@ export default async function EventAttendeesPage({ params }: Props) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       event={event as any}
       bookings={bookings ?? []}
+      platformFeeBps={community.platform_fee_bps}
+      chargesEnabled={host?.stripe_charges_enabled ?? false}
     />
   );
 }

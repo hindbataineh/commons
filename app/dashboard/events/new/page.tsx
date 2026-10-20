@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { createClient } from "@/lib/supabase/client";
+import FeeSettings from "@/components/dashboard/FeeSettings";
 
 type RepeatOption = "one-off" | "weekly" | "biweekly" | "monthly";
 
@@ -9,6 +11,7 @@ interface SuccessData {
   eventName: string;
   eventDate: string;
   bookingUrl: string;
+  isDraft: boolean;
 }
 
 const baseInput =
@@ -32,6 +35,23 @@ export default function NewEventPage() {
     capacity: "20",
     repeat: "one-off" as RepeatOption,
   });
+  const [passProcessingFee, setPassProcessingFee] = useState(false);
+  const [platformFeeBps, setPlatformFeeBps] = useState<number | null>(null);
+  const [chargesEnabled, setChargesEnabled] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const supabase = createClient();
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const [{ data: community }, { data: host }] = await Promise.all([
+        supabase.from("communities").select("platform_fee_bps").eq("host_id", user.id).single(),
+        supabase.from("hosts").select("stripe_charges_enabled").eq("id", user.id).single(),
+      ]);
+      if (community) setPlatformFeeBps(community.platform_fee_bps);
+      if (host) setChargesEnabled(host.stripe_charges_enabled);
+    })();
+  }, []);
 
   function set(field: string, value: string) {
     setForm((p) => ({ ...p, [field]: value }));
@@ -63,6 +83,7 @@ export default function NewEventPage() {
           priceAed: form.priceAed,
           capacity: form.capacity,
           repeat: form.repeat,
+          passProcessingFee,
         }),
       });
 
@@ -76,7 +97,7 @@ export default function NewEventPage() {
       }
 
       const bookingUrl = `${window.location.origin}/${json.communitySlug}/${json.eventSlug}`;
-      setSuccess({ eventName: form.name, eventDate: form.date, bookingUrl });
+      setSuccess({ eventName: form.name, eventDate: form.date, bookingUrl, isDraft: json.status === "draft" });
       setLoading(false);
     } catch (err) {
       console.error("create-event unexpected error:", err);
@@ -104,7 +125,9 @@ export default function NewEventPage() {
           </svg>
         </div>
 
-        <h1 className="text-2xl font-semibold text-charcoal mb-1">Event created!</h1>
+        <h1 className="text-2xl font-semibold text-charcoal mb-1">
+          {success.isDraft ? "Saved as draft" : "Event created!"}
+        </h1>
         <p className="text-sm text-muted mb-8">
           <span className="text-charcoal font-medium">{success.eventName}</span>
           {" · "}
@@ -117,6 +140,21 @@ export default function NewEventPage() {
           })}
         </p>
 
+        {success.isDraft && (
+          <div className="bg-white border border-sand rounded-xl p-5 mb-4">
+            <p className="text-sm text-charcoal mb-3">
+              Connect payouts to publish paid events. Once you&rsquo;re connected, publish this event from its page.
+            </p>
+            <Link
+              href="/dashboard/payments"
+              className="block text-center bg-terracotta text-white rounded-lg px-4 py-2.5 text-sm font-medium hover:bg-terracotta/90 transition-colors"
+            >
+              Connect payouts
+            </Link>
+          </div>
+        )}
+
+        {!success.isDraft && (<>
         {/* Booking link box */}
         <div className="bg-white border border-sand rounded-xl p-5 mb-4">
           <p className="text-xs text-muted mb-2 uppercase tracking-wide">Booking link</p>
@@ -141,6 +179,7 @@ export default function NewEventPage() {
           </svg>
           Share on WhatsApp
         </a>
+        </>)}
 
         <Link
           href="/dashboard/events"
@@ -250,6 +289,14 @@ export default function NewEventPage() {
             />
           </div>
         </div>
+
+        <FeeSettings
+          priceAed={form.priceAed}
+          passProcessingFee={passProcessingFee}
+          onChange={setPassProcessingFee}
+          platformFeeBps={platformFeeBps}
+          chargesEnabled={chargesEnabled}
+        />
 
         <div className="flex flex-col gap-1.5">
           <label className={baseLabel}>Repeats</label>

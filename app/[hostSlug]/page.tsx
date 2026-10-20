@@ -33,7 +33,7 @@ export default async function CommunityPage({ params }: Props) {
 
   const { data: events } = await supabase
     .from("events")
-    .select("id, name, slug, event_date, event_time, location, price, currency, capacity")
+    .select("id, name, slug, event_date, event_time, location, price, currency, capacity, pass_processing_fee")
     .eq("community_id", community.id)
     .eq("status", "active")
     .gte("event_date", today)
@@ -165,6 +165,7 @@ export default async function CommunityPage({ params }: Props) {
                       ) : (
                         <span className="shrink-0 inline-block bg-gold text-carbon text-xs font-semibold px-2.5 py-0.5 rounded-full">
                           {formatPrice(event.price, event.currency)}
+                          {event.pass_processing_fee && " + fee"}
                         </span>
                       )}
                     </div>

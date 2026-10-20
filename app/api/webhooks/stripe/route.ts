@@ -2,85 +2,162 @@ import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { createServiceClient } from "@/lib/supabase/server";
 import { sendBookingConfirmation } from "@/lib/resend";
+import { syncHostFromAccount } from "@/lib/connect";
 import { formatDate, formatTime } from "@/lib/utils";
 import Stripe from "stripe";
 
+// Receives both Stripe webhook endpoints:
+//  - platform endpoint (STRIPE_WEBHOOK_SECRET): account.updated
+//  - Connect endpoint (STRIPE_CONNECT_WEBHOOK_SECRET): events on connected accounts.
+//    Checkout runs as a direct charge on the host's account, so
+//    checkout.session.* arrive here with event.account set. Any Stripe API call
+//    made for them must pass { stripeAccount: event.account }.
+function verify(body: string, sig: string): Stripe.Event {
+  const secrets = [process.env.STRIPE_WEBHOOK_SECRET, process.env.STRIPE_CONNECT_WEBHOOK_SECRET].filter(
+    (s): s is string => !!s
+  );
+  let lastError: unknown;
+  for (const secret of secrets) {
+    try {
+      return stripe.webhooks.constructEvent(body, sig, secret);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error("No webhook secret configured");
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.text();
-  const sig = req.headers.get("stripe-signature")!;
+  const sig = req.headers.get("stripe-signature");
 
   let event: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!);
+    if (!sig) throw new Error("Missing stripe-signature header");
+    event = verify(body, sig);
   } catch (err) {
     console.error("Webhook signature verification failed:", err);
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
 
-  if (event.type !== "checkout.session.completed") {
-    return NextResponse.json({ received: true });
+  switch (event.type) {
+    case "checkout.session.completed":
+      return handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session, event.account);
+    case "checkout.session.expired":
+      return handleCheckoutExpired(event.data.object as Stripe.Checkout.Session);
+    case "account.updated":
+      await syncHostFromAccount(event.data.object as Stripe.Account);
+      return NextResponse.json({ received: true });
+    default:
+      return NextResponse.json({ received: true });
   }
+}
 
-  const session = event.data.object as Stripe.Checkout.Session;
-  const meta = session.metadata!;
+function intMeta(value: string | undefined) {
+  const n = parseInt(value ?? "", 10);
+  return Number.isFinite(n) ? n : 0;
+}
 
-  const {
-    event_id,
-    member_name,
-    member_email,
-    member_whatsapp,
-    community_id,
-    booking_ref,
-  } = meta;
+async function handleCheckoutCompleted(session: Stripe.Checkout.Session, account: string | undefined) {
+  const meta = session.metadata ?? {};
+  const { event_id, member_name, member_email, member_whatsapp, community_id, booking_ref } = meta;
 
   if (!event_id || !member_name || !member_email) {
-    console.error("Missing metadata on checkout session:", session.id);
+    console.error("[webhook] missing metadata on checkout session:", session.id, account);
     return NextResponse.json({ error: "Missing metadata" }, { status: 400 });
+  }
+
+  if (session.payment_status !== "paid") {
+    console.log("[webhook] session completed but not paid yet:", session.id, session.payment_status);
+    return NextResponse.json({ received: true });
   }
 
   const supabase = createServiceClient();
 
-  // Idempotency — skip if already booked for this payment intent
-  const { data: existing } = await supabase
+  const paidFields = {
+    status: "confirmed",
+    payment_status: "paid",
+    stripe_checkout_session_id: session.id,
+    stripe_payment_intent_id: (session.payment_intent as string | null) ?? null,
+    amount_paid: session.amount_total ?? 0,
+    ticket_price: intMeta(meta.ticket_price),
+    processing_fee_charged: intMeta(meta.processing_fee_charged),
+    platform_fee_amount: intMeta(meta.platform_fee_amount),
+  };
+
+  // Find the pending booking checkout created. Fall back to any unconfirmed row
+  // for this member + event (e.g. an earlier abandoned attempt) before inserting.
+  const { data: bySession } = await supabase
     .from("bookings")
-    .select("id")
-    .eq("stripe_payment_intent_id", session.payment_intent as string)
+    .select("id, status")
+    .eq("stripe_checkout_session_id", session.id)
     .maybeSingle();
 
-  if (existing) {
+  let existing = bySession;
+  if (!existing) {
+    const { data: byMember } = await supabase
+      .from("bookings")
+      .select("id, status")
+      .eq("event_id", event_id)
+      .eq("member_email", member_email)
+      .in("status", ["pending", "cancelled"])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    existing = byMember;
+  }
+
+  // Idempotency — Stripe may deliver the same event more than once.
+  if (existing?.status === "confirmed") {
     return NextResponse.json({ received: true });
   }
 
-  // Fetch event for email details
-  const { data: eventRow } = await supabase
-    .from("events")
-    .select("name, event_date, event_time, location, price")
-    .eq("id", event_id)
-    .single();
+  let bookingSaved = false;
 
-  // Fetch community name
-  const { data: community } = await supabase
-    .from("communities")
-    .select("name")
-    .eq("id", community_id)
-    .single();
-
-  // Create booking
-  const { error: insertError } = await supabase.from("bookings").insert({
-    event_id,
-    member_name,
-    member_email,
-    member_whatsapp: member_whatsapp || null,
-    status: "confirmed",
-    payment_status: "paid",
-    stripe_payment_intent_id: session.payment_intent as string,
-    amount_paid: session.amount_total ?? 0,
-    booking_ref: booking_ref || null,
-  });
-
-  if (insertError) {
-    console.error("[webhook] booking insert error:", insertError);
+  if (existing) {
+    // Only flip rows that aren't confirmed yet, so a concurrent retry can't double-send.
+    const { data: updated, error: updateError } = await supabase
+      .from("bookings")
+      .update(paidFields)
+      .eq("id", existing.id)
+      .neq("status", "confirmed")
+      .select("id");
+    if (updateError) {
+      console.error("[webhook] booking update error:", session.id, updateError);
+      return NextResponse.json({ error: "Booking update failed" }, { status: 500 });
+    }
+    if (!updated || updated.length === 0) {
+      return NextResponse.json({ received: true });
+    }
+    bookingSaved = true;
+  } else {
+    const { error: insertError } = await supabase.from("bookings").insert({
+      event_id,
+      member_name,
+      member_email,
+      member_whatsapp: member_whatsapp || null,
+      booking_ref: booking_ref || null,
+      ...paidFields,
+    });
+    if (insertError) {
+      if (insertError.code === "23505") {
+        // Another delivery inserted it first.
+        console.warn("[webhook] booking already exists:", session.id, insertError.message);
+        return NextResponse.json({ received: true });
+      }
+      console.error("[webhook] booking insert error:", session.id, insertError);
+      return NextResponse.json({ error: "Booking insert failed" }, { status: 500 });
+    }
+    bookingSaved = true;
   }
+
+  if (!bookingSaved) return NextResponse.json({ received: true });
+
+  // Fetch event + community for the member record and email
+  const [{ data: eventRow }, { data: community }] = await Promise.all([
+    supabase.from("events").select("name, event_date, event_time, location").eq("id", event_id).single(),
+    supabase.from("communities").select("name").eq("id", community_id).single(),
+  ]);
 
   // Upsert member
   if (community_id) {
@@ -89,7 +166,7 @@ export async function POST(req: NextRequest) {
       .select("id, total_bookings, total_spent")
       .eq("community_id", community_id)
       .eq("email", member_email)
-      .single();
+      .maybeSingle();
 
     if (existingMember) {
       await supabase
@@ -115,11 +192,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Send confirmation email
-  console.log("[webhook] booking confirmed, attempting email");
-  console.log("[webhook] member email:", member_email);
-  console.log("[webhook] event name:", eventRow?.name);
-
   if (!eventRow || !community) {
     console.error("[webhook] skipping email — missing data", {
       event_id,
@@ -139,11 +211,26 @@ export async function POST(req: NextRequest) {
         communityName: community.name,
         bookingRef: booking_ref || undefined,
       });
-      console.log("[webhook] email result:", JSON.stringify(emailResult));
+      console.log("[webhook] email result:", session.id, JSON.stringify(emailResult));
     } catch (emailError) {
-      console.error("[webhook] email error:", emailError);
+      console.error("[webhook] email error:", session.id, emailError);
     }
   }
 
+  return NextResponse.json({ received: true });
+}
+
+// Member abandoned checkout — release the held spot.
+async function handleCheckoutExpired(session: Stripe.Checkout.Session) {
+  const supabase = createServiceClient();
+  const { error } = await supabase
+    .from("bookings")
+    .update({ status: "cancelled", payment_status: "expired" })
+    .eq("stripe_checkout_session_id", session.id)
+    .eq("status", "pending");
+  if (error) {
+    console.error("[webhook] expire booking error:", session.id, error);
+    return NextResponse.json({ error: "Booking update failed" }, { status: 500 });
+  }
   return NextResponse.json({ received: true });
 }

@@ -92,6 +92,7 @@ export default async function EventPage({ params }: Props) {
           ) : (
             <span className="inline-block bg-gold text-carbon text-sm font-semibold px-3 py-1.5 rounded-full">
               {formatPrice(event.price, event.currency)}
+              {event.pass_processing_fee && " + processing fee"}
             </span>
           )}
         </div>
@@ -130,6 +131,11 @@ export default async function EventPage({ params }: Props) {
             eventSlug={eventSlug}
             isFree={event.price === 0}
             isFull={isFull}
+            priceLabel={
+              event.price === 0
+                ? undefined
+                : `${formatPrice(event.price, event.currency)}${event.pass_processing_fee ? " + processing fee" : ""}`
+            }
           />
           {isFull && event.price > 0 && (
             <p className="text-xs text-center text-stone mt-3">

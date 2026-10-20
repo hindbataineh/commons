@@ -204,7 +204,10 @@ export async function getPaymentsData(supabase: Client, communityId: string) {
     .eq("community_id", communityId);
 
   if (!events || events.length === 0) {
-    return { transactions: [], stats: { revenueThisMonth: 0, totalRevenue: 0, avgPerBooking: 0 } };
+    return {
+      transactions: [],
+      stats: { revenueThisMonth: 0, totalRevenue: 0, avgPerBooking: 0, commonsFees: 0 },
+    };
   }
 
   const eventIds = events.map((e) => e.id);
@@ -220,7 +223,7 @@ export async function getPaymentsData(supabase: Client, communityId: string) {
   const svc = createServiceClient();
   const { data: bookings } = await svc
     .from("bookings")
-    .select("id, event_id, member_name, member_email, status, payment_status, amount_paid, created_at")
+    .select("id, event_id, member_name, member_email, status, payment_status, amount_paid, platform_fee_amount, processing_fee_charged, created_at")
     .in("event_id", eventIds)
     .eq("status", "confirmed")
     .order("created_at", { ascending: false });
@@ -232,6 +235,7 @@ export async function getPaymentsData(supabase: Client, communityId: string) {
     .filter((b) => b.created_at >= startOfMonth)
     .reduce((s, b) => s + b.amount_paid, 0);
   const avgPerBooking = paidBookings.length > 0 ? Math.round(totalRevenue / paidBookings.length) : 0;
+  const commonsFees = paidBookings.reduce((s, b) => s + b.platform_fee_amount, 0);
 
   const transactions = allBookings.map((b) => ({
     id: b.id,
@@ -240,11 +244,13 @@ export async function getPaymentsData(supabase: Client, communityId: string) {
     eventName: eventMap[b.event_id]?.name ?? "—",
     eventDate: eventMap[b.event_id]?.event_date ?? "",
     amount: b.amount_paid,
+    commonsFee: b.platform_fee_amount,
+    processingFeeCharged: b.processing_fee_charged,
     paymentStatus: b.payment_status,
     createdAt: b.created_at,
   }));
 
-  return { transactions, stats: { revenueThisMonth, totalRevenue, avgPerBooking } };
+  return { transactions, stats: { revenueThisMonth, totalRevenue, avgPerBooking, commonsFees } };
 }
 
 // ─── Lapsed regular detection ─────────────────────────────────────────────────

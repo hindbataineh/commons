@@ -20,6 +20,37 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Payments (Stripe Connect)
+
+Paid tickets are **direct charges** on each host's connected Stripe account. Stripe's
+processing fee is debited from the host; Commons takes `communities.platform_fee_bps`
+(default 500 = 5%) of the base ticket price as an application fee. Fee maths lives in
+`lib/fees.ts` (`npm test` runs its unit tests).
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | Platform secret key |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret for the **platform** webhook endpoint |
+| `STRIPE_CONNECT_WEBHOOK_SECRET` | Signing secret for the **Connect** webhook endpoint |
+| `NEXT_PUBLIC_SITE_URL` | Public origin, e.g. `https://commons-khaki.vercel.app` (Checkout + onboarding return URLs) |
+
+### Stripe webhook endpoints
+
+Both point at `https://<site>/api/webhooks/stripe`; the route accepts either signing secret.
+
+1. **Platform endpoint** ("Events on your account") — `account.updated`
+2. **Connect endpoint** ("Events on connected accounts") — `checkout.session.completed`,
+   `checkout.session.expired`, `account.updated`
+
+Checkout sessions live on the host's account, so `checkout.session.*` only arrive at the
+Connect endpoint. Locally:
+
+```bash
+stripe listen --forward-to localhost:3000/api/webhooks/stripe --forward-connect-to localhost:3000/api/webhooks/stripe
+```
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

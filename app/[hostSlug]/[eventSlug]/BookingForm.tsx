@@ -11,6 +11,7 @@ interface Props {
   eventSlug: string;
   isFree: boolean;
   isFull: boolean;
+  priceLabel?: string;
 }
 
 const COUNTRY_CODES = [
@@ -244,7 +245,7 @@ function validatePhone(code: string, digits: string): string | null {
   return null;
 }
 
-export default function BookingForm({ eventId, hostSlug, eventSlug, isFree, isFull }: Props) {
+export default function BookingForm({ eventId, hostSlug, eventSlug, isFree, isFull, priceLabel }: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -431,7 +432,7 @@ export default function BookingForm({ eventId, hostSlug, eventSlug, isFree, isFu
 
       {!isFree && !isFull && (
         <p className="text-xs text-center text-stone">
-          Secure payment via Stripe
+          {priceLabel ? `${priceLabel} · ` : ""}Secure payment via Stripe
         </p>
       )}
     </form>

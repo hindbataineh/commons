@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import FeeSettings from "@/components/dashboard/FeeSettings";
 
 type BookingRow = {
   id: string;
@@ -25,6 +26,7 @@ type EventData = {
   description: string | null;
   capacity: number;
   price: number;
+  pass_processing_fee: boolean;
   status: string;
 };
 
@@ -47,9 +49,13 @@ function formatTime(t: string) {
 export default function EventDetailClient({
   event,
   bookings,
+  platformFeeBps,
+  chargesEnabled,
 }: {
   event: EventData;
   bookings: BookingRow[];
+  platformFeeBps: number;
+  chargesEnabled: boolean;
 }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
@@ -71,7 +77,10 @@ export default function EventDetailClient({
     description: event.description ?? "",
     capacity: String(event.capacity),
     priceAed: String(event.price / 100),
+    passProcessingFee: event.pass_processing_fee,
   });
+  const [publishing, setPublishing] = useState(false);
+  const [notice, setNotice] = useState("");
 
   const confirmed = bookings.filter((b) => b.status === "confirmed");
   const waitlisted = bookings.filter((b) => b.status === "waitlisted");
@@ -90,8 +99,27 @@ export default function EventDetailClient({
       setSaving(false);
       return;
     }
+    setNotice(json.notice ?? "");
     setEditing(false);
     setSaving(false);
+    router.refresh();
+  }
+
+  async function handlePublish() {
+    setPublishing(true);
+    setActionError("");
+    const res = await fetch("/api/update-event", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ eventId: event.id, publish: true }),
+    });
+    const json = await res.json();
+    setPublishing(false);
+    if (!res.ok) {
+      setActionError(json.error || "Failed to publish event");
+      return;
+    }
+    setNotice("");
     router.refresh();
   }
 
@@ -157,6 +185,9 @@ export default function EventDetailClient({
           {event.status === "cancelled" && (
             <span className="inline-block mt-2 text-xs text-red-600 bg-red-50 px-2 py-0.5 rounded-full">Cancelled</span>
           )}
+          {event.status === "draft" && (
+            <span className="inline-block mt-2 text-xs text-stone bg-[#D8D2C6]/50 px-2 py-0.5 rounded-full">Draft</span>
+          )}
         </div>
         {event.status !== "cancelled" && (
           <div className="flex gap-2 shrink-0">
@@ -175,6 +206,32 @@ export default function EventDetailClient({
           </div>
         )}
       </div>
+
+      {event.status === "draft" && (
+        <div className="bg-white border border-sand rounded-xl p-5 mb-8 flex items-center justify-between gap-4">
+          <p className="text-sm text-charcoal">
+            {event.price > 0 && !chargesEnabled
+              ? notice || "Connect payouts to publish paid events. Members can't see this event yet."
+              : "This event is a draft. Members can't see it until you publish it."}
+          </p>
+          {event.price > 0 && !chargesEnabled ? (
+            <Link
+              href="/dashboard/payments"
+              className="shrink-0 bg-terracotta text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-terracotta/90 transition-colors"
+            >
+              Connect payouts
+            </Link>
+          ) : (
+            <button
+              onClick={handlePublish}
+              disabled={publishing}
+              className="shrink-0 bg-terracotta text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-terracotta/90 transition-colors disabled:opacity-50"
+            >
+              {publishing ? "Publishing…" : "Publish event"}
+            </button>
+          )}
+        </div>
+      )}
 
       {actionError && (
         <div className="mb-6 bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-600">
@@ -232,6 +289,13 @@ export default function EventDetailClient({
                   onChange={(e) => setEditForm((p) => ({ ...p, capacity: e.target.value }))} />
               </div>
             </div>
+            <FeeSettings
+              priceAed={editForm.priceAed}
+              passProcessingFee={editForm.passProcessingFee}
+              onChange={(pass) => setEditForm((p) => ({ ...p, passProcessingFee: pass }))}
+              platformFeeBps={platformFeeBps}
+              chargesEnabled={chargesEnabled}
+            />
             <div className="flex gap-3 pt-2">
               <button onClick={() => setEditing(false)}
                 className="flex-1 border border-sand text-charcoal rounded-lg px-4 py-2.5 text-sm hover:bg-sand/30 transition-colors">

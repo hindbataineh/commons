@@ -33,13 +33,22 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { name, date, time, location, locationUrl, description, priceAed, capacity, repeat } = body;
+    const { name, date, time, location, locationUrl, description, priceAed, capacity, repeat, passProcessingFee } = body;
 
     if (!name || !date || !time || !location || !description) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
     const priceFils = Math.round(Math.max(0, parseFloat(priceAed || "0")) * 100);
+
+    // Paid events can be saved, but only go live once the host can be paid.
+    const { data: host } = await svc
+      .from("hosts")
+      .select("stripe_charges_enabled")
+      .eq("id", user.id)
+      .single();
+    const needsPayouts = priceFils > 0 && !host?.stripe_charges_enabled;
+
     const baseSlug = generateSlug(name);
 
     // Check for slug collision and append timestamp if needed
@@ -54,7 +63,6 @@ export async function POST(req: NextRequest) {
 
     const { data: newEvent, error: insertError } = await svc
       .from("events")
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .insert({
         community_id: community.id,
         name,
@@ -69,8 +77,9 @@ export async function POST(req: NextRequest) {
         capacity: parseInt(capacity, 10) || 20,
         is_recurring: repeat !== "one-off",
         recurrence_rule: repeat === "one-off" ? null : repeat,
-        status: "active",
-      } as any)
+        pass_processing_fee: priceFils > 0 && passProcessingFee === true,
+        status: needsPayouts ? "draft" : "active",
+      })
       .select("id")
       .single();
 
@@ -87,6 +96,8 @@ export async function POST(req: NextRequest) {
       eventId: newEvent.id,
       eventSlug: slug,
       communitySlug: community.slug,
+      status: needsPayouts ? "draft" : "active",
+      ...(needsPayouts && { notice: "Connect payouts to publish paid events" }),
     });
   } catch (err) {
     console.error("create-event route error:", err);

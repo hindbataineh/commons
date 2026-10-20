@@ -17,6 +17,9 @@ export type Database = {
           name: string;
           stripe_account_id: string | null;
           onboarding_complete: boolean;
+          stripe_charges_enabled: boolean;
+          stripe_payouts_enabled: boolean;
+          stripe_details_submitted: boolean;
         };
         Insert: {
           id?: string;
@@ -25,6 +28,9 @@ export type Database = {
           name: string;
           stripe_account_id?: string | null;
           onboarding_complete?: boolean;
+          stripe_charges_enabled?: boolean;
+          stripe_payouts_enabled?: boolean;
+          stripe_details_submitted?: boolean;
         };
         Update: {
           id?: string;
@@ -33,6 +39,9 @@ export type Database = {
           name?: string;
           stripe_account_id?: string | null;
           onboarding_complete?: boolean;
+          stripe_charges_enabled?: boolean;
+          stripe_payouts_enabled?: boolean;
+          stripe_details_submitted?: boolean;
         };
         Relationships: Rel[];
       };
@@ -49,6 +58,8 @@ export type Database = {
           instagram_handle: string | null;
           contact_email: string | null;
           website: string | null;
+          platform_fee_bps: number;
+          custom_type: string | null;
         };
         Insert: {
           id?: string;
@@ -62,6 +73,8 @@ export type Database = {
           instagram_handle?: string | null;
           contact_email?: string | null;
           website?: string | null;
+          platform_fee_bps?: number;
+          custom_type?: string | null;
         };
         Update: {
           id?: string;
@@ -75,6 +88,8 @@ export type Database = {
           instagram_handle?: string | null;
           contact_email?: string | null;
           website?: string | null;
+          platform_fee_bps?: number;
+          custom_type?: string | null;
         };
         Relationships: Rel[];
       };
@@ -96,6 +111,8 @@ export type Database = {
           recurrence_rule: string | null;
           series_id: string | null;
           status: string;
+          location_url: string | null;
+          pass_processing_fee: boolean;
         };
         Insert: {
           id?: string;
@@ -114,6 +131,8 @@ export type Database = {
           recurrence_rule?: string | null;
           series_id?: string | null;
           status?: string;
+          location_url?: string | null;
+          pass_processing_fee?: boolean;
         };
         Update: {
           id?: string;
@@ -132,6 +151,8 @@ export type Database = {
           recurrence_rule?: string | null;
           series_id?: string | null;
           status?: string;
+          location_url?: string | null;
+          pass_processing_fee?: boolean;
         };
         Relationships: Rel[];
       };
@@ -151,6 +172,10 @@ export type Database = {
           booking_ref: string | null;
           gender: string | null;
           birth_year: number | null;
+          stripe_checkout_session_id: string | null;
+          ticket_price: number;
+          processing_fee_charged: number;
+          platform_fee_amount: number;
         };
         Insert: {
           id?: string;
@@ -167,6 +192,10 @@ export type Database = {
           booking_ref?: string | null;
           gender?: string | null;
           birth_year?: number | null;
+          stripe_checkout_session_id?: string | null;
+          ticket_price?: number;
+          processing_fee_charged?: number;
+          platform_fee_amount?: number;
         };
         Update: {
           id?: string;
@@ -183,6 +212,10 @@ export type Database = {
           booking_ref?: string | null;
           gender?: string | null;
           birth_year?: number | null;
+          stripe_checkout_session_id?: string | null;
+          ticket_price?: number;
+          processing_fee_charged?: number;
+          platform_fee_amount?: number;
         };
         Relationships: Rel[];
       };

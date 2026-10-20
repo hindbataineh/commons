@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import type Stripe from "stripe";
 import { createServiceClient } from "@/lib/supabase/server";
 import { stripe } from "@/lib/stripe";
+import { siteUrl } from "@/lib/connect";
+import { ticketBreakdown } from "@/lib/fees";
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,12 +34,22 @@ export async function POST(req: NextRequest) {
 
     const { data: community, error: communityError } = await supabase
       .from("communities")
-      .select("id, name, slug")
+      .select("id, name, slug, host_id, platform_fee_bps")
       .eq("id", event.community_id)
       .single();
 
     if (communityError || !community) {
       return NextResponse.json({ error: "Community not found" }, { status: 404 });
+    }
+
+    const { data: host } = await supabase
+      .from("hosts")
+      .select("stripe_account_id, stripe_charges_enabled")
+      .eq("id", community.host_id)
+      .single();
+
+    if (!host?.stripe_account_id || !host.stripe_charges_enabled) {
+      return NextResponse.json({ error: "This host isn't accepting payments yet." }, { status: 400 });
     }
 
     const { data: existingBooking } = await supabase
@@ -64,42 +77,67 @@ export async function POST(req: NextRequest) {
 
     const bookingRef = "CM" + Date.now().toString(36).toUpperCase().slice(-6);
 
-    const origin =
-      req.headers.get("origin") ||
-      (req.headers.get("x-forwarded-host")
-        ? `https://${req.headers.get("x-forwarded-host")}`
-        : "https://commons-khaki.vercel.app");
+    const origin = siteUrl(req);
+    const currency = event.currency.toLowerCase();
 
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      payment_method_types: ["card"],
-      customer_email: member_email,
-      line_items: [
-        {
-          price_data: {
-            currency: event.currency.toLowerCase(),
-            unit_amount: event.price,
-            product_data: {
-              name: event.name,
-              description: `${community.name} — ${event.event_date}`,
-            },
+    // Commons' fee is always on the base ticket price. If the host passes on
+    // processing fees, the member pays an estimated gross-up on top.
+    const fees = ticketBreakdown(event.price, community.platform_fee_bps, event.pass_processing_fee);
+
+    const lineItems: NonNullable<Stripe.Checkout.SessionCreateParams["line_items"]> = [
+      {
+        price_data: {
+          currency,
+          unit_amount: event.price,
+          product_data: {
+            name: event.name,
+            description: `${community.name} — ${event.event_date}`,
           },
-          quantity: 1,
         },
-      ],
-      metadata: {
-        event_id,
-        member_name,
-        member_email,
-        member_whatsapp: member_whatsapp || "",
-        community_id: community.id,
-        host_slug: community.slug,
-        event_slug: event.slug,
-        booking_ref: bookingRef,
+        quantity: 1,
       },
-      success_url: `${origin}/${community.slug}/${event.slug}/confirmed?name=${encodeURIComponent(member_name)}&email=${encodeURIComponent(member_email)}&ref=${bookingRef}`,
-      cancel_url: `${origin}/${community.slug}/${event.slug}`,
-    });
+    ];
+    if (fees.processingFee > 0) {
+      lineItems.push({
+        price_data: {
+          currency,
+          unit_amount: fees.processingFee,
+          product_data: { name: "Processing fee" },
+        },
+        quantity: 1,
+      });
+    }
+
+    // Direct charge on the host's connected account: Stripe's processing fee is
+    // debited from the host, and Commons receives application_fee_amount.
+    const session = await stripe.checkout.sessions.create(
+      {
+        mode: "payment",
+        payment_method_types: ["card"],
+        customer_email: member_email,
+        line_items: lineItems,
+        payment_intent_data: { application_fee_amount: fees.platformFee },
+        // Release the held spot if the member abandons checkout (min allowed is 30 min).
+        expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+        metadata: {
+          event_id,
+          member_name,
+          member_email,
+          member_whatsapp: member_whatsapp || "",
+          community_id: community.id,
+          host_slug: community.slug,
+          event_slug: event.slug,
+          booking_ref: bookingRef,
+          ticket_price: String(fees.ticketPrice),
+          processing_fee_charged: String(fees.processingFee),
+          platform_fee_amount: String(fees.platformFee),
+          platform_fee_bps: String(community.platform_fee_bps),
+        },
+        success_url: `${origin}/${community.slug}/${event.slug}/confirmed?name=${encodeURIComponent(member_name)}&email=${encodeURIComponent(member_email)}&ref=${bookingRef}`,
+        cancel_url: `${origin}/${community.slug}/${event.slug}`,
+      },
+      { stripeAccount: host.stripe_account_id }
+    );
 
     // Insert a pending booking immediately so the spot is reserved while
     // the user completes payment. The webhook will promote it to confirmed.
@@ -110,12 +148,36 @@ export async function POST(req: NextRequest) {
       member_whatsapp: member_whatsapp || null,
       status: "pending",
       payment_status: "pending",
-      stripe_payment_intent_id: session.id,
+      stripe_checkout_session_id: session.id,
       amount_paid: 0,
+      ticket_price: fees.ticketPrice,
+      processing_fee_charged: fees.processingFee,
+      platform_fee_amount: fees.platformFee,
       booking_ref: bookingRef,
     });
 
-    if (bookingError && bookingError.code !== "23505") {
+    if (bookingError?.code === "23505") {
+      // An earlier abandoned attempt left a cancelled row for this member — reuse it.
+      const { error: reuseError } = await supabase
+        .from("bookings")
+        .update({
+          member_name,
+          member_whatsapp: member_whatsapp || null,
+          status: "pending",
+          payment_status: "pending",
+          stripe_checkout_session_id: session.id,
+          stripe_payment_intent_id: null,
+          amount_paid: 0,
+          ticket_price: fees.ticketPrice,
+          processing_fee_charged: fees.processingFee,
+          platform_fee_amount: fees.platformFee,
+          booking_ref: bookingRef,
+        })
+        .eq("event_id", event_id)
+        .eq("member_email", member_email)
+        .eq("status", "cancelled");
+      if (reuseError) console.error("Pending booking reuse error:", reuseError);
+    } else if (bookingError) {
       console.error("Pending booking insert error:", bookingError);
     }
 

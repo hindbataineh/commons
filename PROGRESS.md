@@ -61,25 +61,65 @@
 
 1. **Single community per host** — the schema supports multiple communities but the dashboard assumes one. Queries use `.single()` on communities. Multi-community support would need routing changes.
 
-2. **No Stripe Connect for hosts** — payments are collected but payout to hosts isn't wired up yet. `stripe_account_id` on `hosts` is always null. The "total revenue" figure on payments page is revenue Commons collected, not what the host has been paid out.
+2. **Seed host can't log in** — the seed host row (`john@test.com`, id `a0000000-...`) has no corresponding Supabase Auth user. The public booking pages work, but `/dashboard` can't be accessed as this host. New hosts who sign up via magic link get their own row with id = auth UUID.
 
-3. **Seed host can't log in** — the seed host row (`john@test.com`, id `a0000000-...`) has no corresponding Supabase Auth user. The public booking pages work, but `/dashboard` can't be accessed as this host. New hosts who sign up via magic link get their own row with id = auth UUID.
+3. **No email confirmation on paid bookings in dev** — Resend calls fire from the webhook, which requires `stripe listen` with both `--forward-to` and `--forward-connect-to` (see README) running locally.
 
-4. **No email confirmation on paid bookings in dev** — Resend calls fire from the webhook, which requires `stripe listen --forward-to localhost:3000/api/webhooks/stripe` to be running locally.
+4. **No event editing** — events can be created but not edited or cancelled from the dashboard. The status field is in the DB but there's no UI to change it.
 
-5. **No event editing** — events can be created but not edited or cancelled from the dashboard. The status field is in the DB but there's no UI to change it.
+5. **Member status not persisted** — status tags (VIP, Regular, At risk, New) are computed in the UI from `total_bookings` and `last_attended`. The `status` column on the `members` table is never written by the dashboard.
 
-6. **Member status not persisted** — status tags (VIP, Regular, At risk, New) are computed in the UI from `total_bookings` and `last_attended`. The `status` column on the `members` table is never written by the dashboard.
-
-7. **No pagination** — all queries fetch all rows. Will need pagination on members and transactions tables once volume grows.
+6. **No pagination** — all queries fetch all rows. Will need pagination on members and transactions tables once volume grows.
 
 ---
 
 ## Session 3 — suggested scope
 
-1. **Stripe Connect onboarding** — connect host Stripe Express accounts so payouts flow to them; add `/dashboard/connect-stripe` flow
+1. ~~**Stripe Connect onboarding**~~ — done, see Pricing phase 1 below
 2. **Event editing + cancellation** — edit event details, cancel with optional member notification email
 3. **Reminder emails** — cron job or Supabase Edge Function to send day-before reminders; flip `reminder_sent = true`
 4. **Host public profile page** (`/[hostSlug]`) — currently shows events but has no host branding; add cover photo, bio, social links
 5. **Booking management** — host can view booking list per event, cancel individual bookings, manually add bookings
 6. **Multi-community** — if a host has more than one community, add a switcher in the sidebar
+
+---
+
+## Pricing phase 1 — Stripe Connect + platform fee (2026-10-20)
+
+Model: free for hosts; Commons takes a platform fee on paid tickets (default 5%). Memberships / paid host plans are out of scope.
+
+### Database (`supabase/migrations/20261020_connect_and_fees.sql`)
+- `hosts.stripe_charges_enabled / stripe_payouts_enabled / stripe_details_submitted`
+- `communities.platform_fee_bps` (default 500; set to 0 for founding hosts)
+- `events.pass_processing_fee` (false = host absorbs card fees)
+- `bookings.stripe_checkout_session_id` (unique when set), `ticket_price`, `processing_fee_charged`, `platform_fee_amount`
+- Backfills old pending rows that stored the session id in `stripe_payment_intent_id`
+- Replaces any `events.status` check constraint with one that allows `draft`
+
+### Fees (`lib/fees.ts`)
+- `platformFee(price, bps)` — always on the base ticket price
+- `grossUpForProcessing(price)` — Stripe UAE domestic rate 2.9% + AED 1 (checked 2026-10-20). International cards (+1%) and FX (+1%) aren't covered, so pass-on may slightly undercharge on foreign cards
+- `npm test` runs `lib/fees.test.ts` (Node's built-in test runner)
+
+### Connect onboarding
+- `POST /api/stripe/connect` — creates the connected account with controller properties (Express dashboard, `fees.payer: account`, `losses.payments: stripe`); refuses to continue if Stripe returns any other fee payer; returns an Account Link
+- `GET /api/stripe/connect/dashboard` — Express login link
+- `/dashboard/payments` — "Get paid" card → status (pending verification / active) + "View payouts"; syncs flags on `?connect=return`
+
+### Paid events gated on payouts
+- `/api/create-event` and `/api/update-event` save paid events as `draft` if the host can't take payments; `update-event` with `publish: true` publishes a draft
+- Event page shows a Draft banner with "Connect payouts" or "Publish event"
+- `/api/checkout` returns 400 "This host isn't accepting payments yet."
+
+### Checkout + webhook
+- Checkout Session is a direct charge (`{ stripeAccount }`) with `application_fee_amount`; processing fee shown as its own line item when passed on; sessions expire after 30 min
+- Webhook accepts the platform and Connect signing secrets; updates the pending booking by session id instead of inserting a second row; idempotent; email only after the booking is saved; handles `checkout.session.expired` (releases the spot) and `account.updated`
+
+### Host transparency
+- Payments page: "Ticket sales (gross)", "Commons fees", per-row Member paid / Commons fee; exact net lives in Stripe Express
+- Event forms: "Who pays card processing fees?" toggle with live preview
+- Public pages: "AED 100 + processing fee" when passed on
+
+### Not verified yet
+- Migration must be applied in Supabase before deploying this code
+- End-to-end Stripe test-mode run (both fee settings) still to do

@@ -146,5 +146,6 @@ function EventTable({
 function StatusBadge({ status, isPast }: { status: string; isPast: boolean }) {
   if (isPast) return <span className="text-xs text-stone bg-[#D8D2C6]/50 px-2 py-0.5 rounded-full">Past</span>;
   if (status === "cancelled") return <span className="text-xs text-red-600 bg-red-50 px-2 py-0.5 rounded-full">Cancelled</span>;
+  if (status === "draft") return <span className="text-xs text-stone bg-[#D8D2C6]/50 px-2 py-0.5 rounded-full">Draft</span>;
   return <span className="text-xs text-sea-green bg-mint px-2 py-0.5 rounded-full">Active</span>;
 }

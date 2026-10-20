@@ -2,8 +2,17 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getCommunityForHost, getPaymentsData } from "@/lib/queries";
 import { formatPrice, formatShortDate } from "@/lib/utils";
+import { createServiceClient } from "@/lib/supabase/server";
+import { stripe } from "@/lib/stripe";
+import { connectFlags } from "@/lib/connect";
+import ConnectPanel from "./ConnectPanel";
 
-export default async function PaymentsPage() {
+export default async function PaymentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ connect?: string }>;
+}) {
+  const { connect } = await searchParams;
   const supabase = await createClient();
   const {
     data: { user },
@@ -12,6 +21,38 @@ export default async function PaymentsPage() {
 
   const community = await getCommunityForHost(supabase, user.id);
   if (!community) redirect("/complete-profile");
+
+  const svc = createServiceClient();
+  const { data: host } = await svc
+    .from("hosts")
+    .select("stripe_account_id, stripe_charges_enabled, stripe_payouts_enabled, stripe_details_submitted")
+    .eq("id", user.id)
+    .single();
+
+  let flags = {
+    stripe_charges_enabled: host?.stripe_charges_enabled ?? false,
+    stripe_payouts_enabled: host?.stripe_payouts_enabled ?? false,
+    stripe_details_submitted: host?.stripe_details_submitted ?? false,
+  };
+
+  // Back from Stripe onboarding: sync status now rather than waiting for account.updated.
+  if (connect === "return" && host?.stripe_account_id) {
+    try {
+      const account = await stripe.accounts.retrieve(host.stripe_account_id);
+      flags = connectFlags(account);
+      await svc.from("hosts").update(flags).eq("id", user.id);
+    } catch (err) {
+      console.error("[payments] account sync error:", err);
+    }
+  }
+
+  const connectStatus = !host?.stripe_account_id
+    ? "none"
+    : flags.stripe_charges_enabled
+    ? "active"
+    : flags.stripe_details_submitted
+    ? "pending"
+    : "incomplete";
 
   const { transactions, stats } = await getPaymentsData(supabase, community.id);
 
@@ -22,21 +63,32 @@ export default async function PaymentsPage() {
         <p className="text-[15px] text-stone mt-1">{community.name}</p>
       </div>
 
+      <ConnectPanel status={connectStatus} linkExpired={connect === "refresh"} />
+
       {/* Stat cards */}
-      <div className="grid grid-cols-3 gap-4 mb-8">
+      <div className="grid grid-cols-4 gap-4 mb-3">
         <StatCard
-          label="Revenue this month"
+          label="Ticket sales this month"
           value={stats.revenueThisMonth === 0 ? "—" : formatPrice(stats.revenueThisMonth)}
         />
         <StatCard
-          label="Total revenue"
+          label="Ticket sales (gross)"
           value={stats.totalRevenue === 0 ? "—" : formatPrice(stats.totalRevenue)}
+        />
+        <StatCard
+          label="Commons fees"
+          value={stats.commonsFees === 0 ? "—" : formatPrice(stats.commonsFees)}
         />
         <StatCard
           label="Avg per booking"
           value={stats.avgPerBooking === 0 ? "—" : formatPrice(stats.avgPerBooking)}
         />
       </div>
+      <p className="text-[13px] text-stone mb-8">
+        Gross is what members paid. Card processing fees come out of your Stripe balance — use{" "}
+        {connectStatus === "active" || connectStatus === "pending" ? "View payouts" : "your Stripe dashboard"} for
+        your exact net.
+      </p>
 
       {/* Transactions */}
       <h2 className="text-[13px] text-stone uppercase tracking-wide mb-4">Transactions</h2>
@@ -53,7 +105,8 @@ export default async function PaymentsPage() {
                 <th className="text-left px-5 py-3 text-[13px] text-stone font-medium">Member</th>
                 <th className="text-left px-5 py-3 text-[13px] text-stone font-medium">Event</th>
                 <th className="text-left px-5 py-3 text-[13px] text-stone font-medium">Date</th>
-                <th className="text-right px-5 py-3 text-[13px] text-stone font-medium">Amount</th>
+                <th className="text-right px-5 py-3 text-[13px] text-stone font-medium">Member paid</th>
+                <th className="text-right px-5 py-3 text-[13px] text-stone font-medium">Commons fee</th>
                 <th className="text-left px-5 py-3 text-[13px] text-stone font-medium">Status</th>
               </tr>
             </thead>
@@ -74,6 +127,9 @@ export default async function PaymentsPage() {
                     ) : (
                       formatPrice(tx.amount)
                     )}
+                  </td>
+                  <td className="px-5 py-3.5 text-right text-stone">
+                    {tx.commonsFee === 0 ? "—" : formatPrice(tx.commonsFee)}
                   </td>
                   <td className="px-5 py-3.5">
                     <PaymentBadge status={tx.paymentStatus} />
