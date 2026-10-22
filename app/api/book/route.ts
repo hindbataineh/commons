@@ -45,15 +45,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Community not found" }, { status: 404 });
     }
 
+    // (event_id, member_email) is unique, so look at whatever row this member already has.
     const { data: existingBooking } = await supabase
       .from("bookings")
-      .select("id")
+      .select("id, status")
       .eq("event_id", event_id)
       .eq("member_email", member_email)
-      .eq("status", "confirmed")
       .maybeSingle();
 
-    if (existingBooking) {
+    if (existingBooking?.status === "waitlisted") {
+      return NextResponse.json({ error: "You're already on the waitlist for this event" }, { status: 400 });
+    }
+    if (existingBooking && existingBooking.status !== "cancelled") {
       return NextResponse.json({ error: "You've already booked this event" }, { status: 400 });
     }
 
@@ -69,11 +72,8 @@ export async function POST(req: NextRequest) {
 
     const bookingRef = "CM" + Date.now().toString(36).toUpperCase().slice(-6);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error: bookingError } = await (supabase.from("bookings") as any).insert({
-      event_id,
+    const bookingFields = {
       member_name,
-      member_email,
       member_whatsapp: member_whatsapp || null,
       status: bookingStatus,
       payment_status: "free",
@@ -81,10 +81,21 @@ export async function POST(req: NextRequest) {
       booking_ref: bookingRef,
       gender,
       birth_year,
-    });
+    };
 
-    if (bookingError) {
-      if (bookingError.code === "23505") {
+    // Rebooking after a cancellation reuses the member's row; otherwise insert.
+    const { data: saved, error: bookingError } = existingBooking
+      ? await supabase
+          .from("bookings")
+          .update(bookingFields)
+          .eq("id", existingBooking.id)
+          .eq("status", "cancelled")
+          .select("id")
+      : await supabase.from("bookings").insert({ event_id, member_email, ...bookingFields }).select("id");
+
+    if (bookingError || !saved?.length) {
+      if (!bookingError || bookingError.code === "23505") {
+        // Double submit — the first request already created the booking.
         return NextResponse.json({ error: "You have already booked this event" }, { status: 400 });
       }
       console.error("Booking insert error:", bookingError);

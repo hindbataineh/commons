@@ -52,15 +52,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "This host isn't accepting payments yet." }, { status: 400 });
     }
 
+    // (event_id, member_email) is unique, so look at whatever row this member already has.
     const { data: existingBooking } = await supabase
       .from("bookings")
-      .select("id")
+      .select("id, status")
       .eq("event_id", event_id)
       .eq("member_email", member_email)
-      .in("status", ["confirmed", "pending"])
       .maybeSingle();
 
-    if (existingBooking) {
+    if (existingBooking && ["confirmed", "pending"].includes(existingBooking.status)) {
       return NextResponse.json({ error: "You've already booked this event" }, { status: 400 });
     }
 
@@ -139,46 +139,48 @@ export async function POST(req: NextRequest) {
       { stripeAccount: host.stripe_account_id }
     );
 
-    // Insert a pending booking immediately so the spot is reserved while
-    // the user completes payment. The webhook will promote it to confirmed.
-    const { error: bookingError } = await supabase.from("bookings").insert({
-      event_id,
+    // Hold the spot with a pending booking; the webhook promotes it to confirmed.
+    // Reuse the member's cancelled/waitlisted row if they have one (the
+    // (event_id, member_email) constraint allows only one row per member).
+    const pendingFields = {
       member_name,
-      member_email,
       member_whatsapp: member_whatsapp || null,
       status: "pending",
       payment_status: "pending",
       stripe_checkout_session_id: session.id,
+      stripe_payment_intent_id: null,
       amount_paid: 0,
       ticket_price: fees.ticketPrice,
       processing_fee_charged: fees.processingFee,
       platform_fee_amount: fees.platformFee,
       booking_ref: bookingRef,
-    });
+    };
 
-    if (bookingError?.code === "23505") {
-      // An earlier abandoned attempt left a cancelled row for this member — reuse it.
-      const { error: reuseError } = await supabase
+    let held = false;
+    if (existingBooking) {
+      const { data: updated, error } = await supabase
         .from("bookings")
-        .update({
-          member_name,
-          member_whatsapp: member_whatsapp || null,
-          status: "pending",
-          payment_status: "pending",
-          stripe_checkout_session_id: session.id,
-          stripe_payment_intent_id: null,
-          amount_paid: 0,
-          ticket_price: fees.ticketPrice,
-          processing_fee_charged: fees.processingFee,
-          platform_fee_amount: fees.platformFee,
-          booking_ref: bookingRef,
-        })
-        .eq("event_id", event_id)
-        .eq("member_email", member_email)
-        .eq("status", "cancelled");
-      if (reuseError) console.error("Pending booking reuse error:", reuseError);
-    } else if (bookingError) {
-      console.error("Pending booking insert error:", bookingError);
+        .update(pendingFields)
+        .eq("id", existingBooking.id)
+        .in("status", ["cancelled", "waitlisted"])
+        .select("id");
+      if (error) console.error("Pending booking reuse error:", error);
+      held = !error && !!updated?.length;
+    } else {
+      const { error } = await supabase
+        .from("bookings")
+        .insert({ event_id, member_email, ...pendingFields });
+      if (error && error.code !== "23505") console.error("Pending booking insert error:", error);
+      held = !error;
+    }
+
+    if (!held) {
+      // Lost a race with another checkout for this member, or the write failed.
+      // Don't send them to pay for a booking we couldn't record.
+      await stripe.checkout.sessions
+        .expire(session.id, {}, { stripeAccount: host.stripe_account_id })
+        .catch((err) => console.error("Failed to expire orphan session:", session.id, err));
+      return NextResponse.json({ error: "You've already booked this event" }, { status: 400 });
     }
 
     return NextResponse.json({ url: session.url });

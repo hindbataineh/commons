@@ -63,8 +63,9 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session, account
   const { event_id, member_name, member_email, member_whatsapp, community_id, booking_ref } = meta;
 
   if (!event_id || !member_name || !member_email) {
+    // Not one of our sessions (or malformed) — retrying won't help, so acknowledge it.
     console.error("[webhook] missing metadata on checkout session:", session.id, account);
-    return NextResponse.json({ error: "Missing metadata" }, { status: 400 });
+    return NextResponse.json({ received: true });
   }
 
   if (session.payment_status !== "paid") {
@@ -85,11 +86,11 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session, account
     platform_fee_amount: intMeta(meta.platform_fee_amount),
   };
 
-  // Find the pending booking checkout created. Fall back to any unconfirmed row
-  // for this member + event (e.g. an earlier abandoned attempt) before inserting.
+  // Find the pending booking checkout created. Fall back to this member's row
+  // for the event — (event_id, member_email) is unique, so there's at most one.
   const { data: bySession } = await supabase
     .from("bookings")
-    .select("id, status")
+    .select("id, status, stripe_checkout_session_id")
     .eq("stripe_checkout_session_id", session.id)
     .maybeSingle();
 
@@ -97,18 +98,24 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session, account
   if (!existing) {
     const { data: byMember } = await supabase
       .from("bookings")
-      .select("id, status")
+      .select("id, status, stripe_checkout_session_id")
       .eq("event_id", event_id)
       .eq("member_email", member_email)
-      .in("status", ["pending", "cancelled"])
-      .order("created_at", { ascending: false })
-      .limit(1)
       .maybeSingle();
     existing = byMember;
   }
 
-  // Idempotency — Stripe may deliver the same event more than once.
   if (existing?.status === "confirmed") {
+    if (existing.stripe_checkout_session_id && existing.stripe_checkout_session_id !== session.id) {
+      // Member already had a confirmed booking from a different payment.
+      console.error("[webhook] DUPLICATE PAYMENT — refund needed", {
+        session: session.id,
+        payment_intent: session.payment_intent,
+        account,
+        booking: existing.id,
+      });
+    }
+    // Already processed (Stripe redelivers events) — 200 so Stripe stops retrying.
     return NextResponse.json({ received: true });
   }
 
@@ -141,7 +148,7 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session, account
     });
     if (insertError) {
       if (insertError.code === "23505") {
-        // Another delivery inserted it first.
+        // A concurrent delivery got there first — treat as already processed.
         console.warn("[webhook] booking already exists:", session.id, insertError.message);
         return NextResponse.json({ received: true });
       }
