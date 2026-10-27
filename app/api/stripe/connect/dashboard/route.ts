@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { stripe } from "@/lib/stripe";
 
+// Reads the session cookie; never pre-render.
+export const dynamic = "force-dynamic";
+
 // One-time login link to the host's Stripe Express dashboard (payouts, fees, net).
 export async function GET() {
   try {
