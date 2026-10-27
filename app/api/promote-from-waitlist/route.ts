@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { spotsTaken } from "@/lib/capacity";
 import { createServiceClient } from "@/lib/supabase/server";
 import { sendBookingConfirmation } from "@/lib/resend";
 import { formatDate, formatTime } from "@/lib/utils";
@@ -41,14 +42,8 @@ export async function POST(req: NextRequest) {
 
     if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
-    // Check capacity
-    const { count: confirmedCount } = await svc
-      .from("bookings")
-      .select("*", { count: "exact", head: true })
-      .eq("event_id", event.id)
-      .eq("status", "confirmed");
-
-    if (!force && (confirmedCount ?? 0) >= event.capacity) {
+    // Check capacity: confirmed bookings plus pending paid checkouts still holding a spot
+    if (!force && (await spotsTaken(svc, event.id)) >= event.capacity) {
       return NextResponse.json({ error: "Event is still full", code: "OVER_CAPACITY" }, { status: 400 });
     }
 

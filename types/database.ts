@@ -176,6 +176,7 @@ export type Database = {
           ticket_price: number;
           processing_fee_charged: number;
           platform_fee_amount: number;
+          hold_expires_at: string | null;
         };
         Insert: {
           id?: string;
@@ -196,6 +197,7 @@ export type Database = {
           ticket_price?: number;
           processing_fee_charged?: number;
           platform_fee_amount?: number;
+          hold_expires_at?: string | null;
         };
         Update: {
           id?: string;
@@ -216,6 +218,7 @@ export type Database = {
           ticket_price?: number;
           processing_fee_charged?: number;
           platform_fee_amount?: number;
+          hold_expires_at?: string | null;
         };
         Relationships: Rel[];
       };

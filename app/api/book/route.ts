@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
+import { spotsTaken } from "@/lib/capacity";
 import { sendBookingConfirmation } from "@/lib/resend";
 import { formatDate, formatTime } from "@/lib/utils";
 
@@ -60,14 +61,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "You've already booked this event" }, { status: 400 });
     }
 
-    const { count } = await supabase
-      .from("bookings")
-      .select("*", { count: "exact", head: true })
-      .eq("event_id", event_id)
-      .in("status", ["confirmed", "waitlisted"]);
-
-    const confirmedCount = count ?? 0;
-    const isFull = confirmedCount >= event.capacity;
+    // Confirmed bookings plus pending paid checkouts still holding a spot.
+    const isFull = (await spotsTaken(supabase, event_id)) >= event.capacity;
     const bookingStatus = isFull ? "waitlisted" : "confirmed";
 
     const bookingRef = "CM" + Date.now().toString(36).toUpperCase().slice(-6);

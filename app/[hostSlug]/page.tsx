@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { takesSpotFilter } from "@/lib/capacity";
 import { formatDate, formatPrice, formatTime } from "@/lib/utils";
 
 interface Props {
@@ -42,7 +43,7 @@ export default async function CommunityPage({ params }: Props) {
 
   const upcomingEvents = events ?? [];
 
-  // Fetch confirmed booking counts for all events in one query
+  // Spots taken (confirmed + live holds) for all events in one query
   const eventIds = upcomingEvents.map((e) => e.id);
   let bookedCounts: Record<string, number> = {};
 
@@ -52,7 +53,7 @@ export default async function CommunityPage({ params }: Props) {
       .from("bookings")
       .select("event_id")
       .in("event_id", eventIds)
-      .in("status", ["confirmed"]);
+      .or(takesSpotFilter());
 
     if (bookingRows) {
       bookedCounts = bookingRows.reduce<Record<string, number>>((acc, row) => {

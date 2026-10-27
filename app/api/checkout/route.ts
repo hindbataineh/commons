@@ -5,6 +5,7 @@ import { stripe } from "@/lib/stripe";
 import { siteUrl } from "@/lib/connect";
 import { ticketBreakdown } from "@/lib/fees";
 import { confirmPaidBooking } from "@/lib/bookings";
+import { HOLD_MINUTES, spotsTaken } from "@/lib/capacity";
 
 function isMissing(err: unknown) {
   return typeof err === "object" && err !== null && (err as { code?: string }).code === "resource_missing";
@@ -89,7 +90,7 @@ export async function POST(req: NextRequest) {
     // (event_id, member_email) is unique, so look at whatever row this member already has.
     const { data: existingBooking } = await supabase
       .from("bookings")
-      .select("id, status, stripe_checkout_session_id, booking_ref")
+      .select("id, status, payment_status, stripe_checkout_session_id, booking_ref")
       .eq("event_id", event_id)
       .eq("member_email", member_email)
       .maybeSingle();
@@ -141,14 +142,8 @@ export async function POST(req: NextRequest) {
       // Expired (or gone): fall through and reuse this row with a new session.
     }
 
-    const { count } = await supabase
-      .from("bookings")
-      .select("*", { count: "exact", head: true })
-      .eq("event_id", event_id)
-      .eq("status", "confirmed");
-
-    const confirmedCount = count ?? 0;
-    if (confirmedCount >= event.capacity) {
+    // Confirmed bookings plus live holds, not counting this member's own row.
+    if ((await spotsTaken(supabase, event_id, { excludeBookingId: existingBooking?.id })) >= event.capacity) {
       return NextResponse.json({ error: "Event is full" }, { status: 400 });
     }
 
@@ -188,8 +183,10 @@ export async function POST(req: NextRequest) {
         customer_email: member_email,
         line_items: lineItems,
         payment_intent_data: { application_fee_amount: fees.platformFee },
-        // Release the held spot if the member abandons checkout (min allowed is 30 min).
-        expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+        // The session (and the spot it holds) lasts HOLD_MINUTES. Stripe rejects
+        // anything under 30 minutes from when it creates the session, so add a
+        // minute to absorb request latency.
+        expires_at: Math.floor(Date.now() / 1000) + HOLD_MINUTES * 60 + 60,
         metadata: {
           event_id,
           member_name,
@@ -210,7 +207,8 @@ export async function POST(req: NextRequest) {
       { stripeAccount: host.stripe_account_id }
     );
 
-    // Hold the spot with a pending booking; the webhook promotes it to confirmed.
+    // Hold the spot with a pending booking until the session expires; the
+    // webhook (or a retry that finds the session paid) promotes it to confirmed.
     // Reuse the member's existing row if they have one (the (event_id,
     // member_email) constraint allows only one row per member).
     const pendingFields = {
@@ -225,6 +223,7 @@ export async function POST(req: NextRequest) {
       processing_fee_charged: fees.processingFee,
       platform_fee_amount: fees.platformFee,
       booking_ref: bookingRef,
+      hold_expires_at: new Date(session.expires_at * 1000).toISOString(),
     };
 
     let held = false;
@@ -261,6 +260,24 @@ export async function POST(req: NextRequest) {
         { error: "Checkout is already in progress for this email. Please try again in a moment." },
         { status: 409 }
       );
+    }
+
+    // Two members can pass the capacity check at the same moment. Re-count now
+    // that our hold is written; if we pushed the event over, give the spot back.
+    if ((await spotsTaken(supabase, event_id)) > event.capacity) {
+      await supabase
+        .from("bookings")
+        .update(
+          existingBooking?.status === "waitlisted"
+            ? { status: "waitlisted", payment_status: existingBooking.payment_status, hold_expires_at: null }
+            : { status: "cancelled", payment_status: "expired", hold_expires_at: null }
+        )
+        .eq("stripe_checkout_session_id", session.id)
+        .eq("status", "pending");
+      await stripe.checkout.sessions
+        .expire(session.id, {}, { stripeAccount: host.stripe_account_id })
+        .catch((err) => console.error("Failed to expire over-capacity session:", session.id, err));
+      return NextResponse.json({ error: "Event is full" }, { status: 400 });
     }
 
     return NextResponse.json({ url: session.url });

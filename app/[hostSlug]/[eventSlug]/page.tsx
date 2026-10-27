@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { spotsTaken } from "@/lib/capacity";
 import { createServiceClient } from "@/lib/supabase/server";
 import { formatDate, formatPrice, formatTime } from "@/lib/utils";
 import BookingForm from "./BookingForm";
@@ -31,13 +32,8 @@ export default async function EventPage({ params }: Props) {
   if (!event || event.status !== "active") notFound();
 
   const svc = createServiceClient();
-  const { count: bookedCount } = await svc
-    .from("bookings")
-    .select("*", { count: "exact", head: true })
-    .eq("event_id", event.id)
-    .in("status", ["confirmed", "pending"]);
-
-  const confirmedCount = bookedCount ?? 0;
+  // Confirmed bookings plus pending paid checkouts still holding a spot
+  const confirmedCount = await spotsTaken(svc, event.id);
   const spotsLeft = event.capacity - confirmedCount;
   const isFull = spotsLeft <= 0;
   const fillPercent = Math.min(100, Math.round((confirmedCount / event.capacity) * 100));
