@@ -102,8 +102,9 @@ Model: free for hosts; Commons takes a platform fee on paid tickets (default 5%)
 - `npm test` runs `lib/fees.test.ts` (Node's built-in test runner)
 
 ### Connect onboarding
-- `POST /api/stripe/connect` — creates the connected account with controller properties (Express dashboard, `fees.payer: account`, `losses.payments: stripe`); refuses to continue if Stripe returns any other fee payer; returns an Account Link
-- `GET /api/stripe/connect/dashboard` — Express login link
+- `POST /api/stripe/connect` — creates an Accounts v2 connected account (full dashboard, `fees_collector: stripe`, `losses_collector: stripe`, merchant `card_payments` + recipient `stripe_transfers`); refuses to continue if Stripe returns any other fees collector; returns a v2 Account Link
+- `GET /api/stripe/connect/dashboard` — sends the host to dashboard.stripe.com (login links are Express-only)
+- Host status synced from the v2 account on every payments page load, and by thin events at `/api/webhooks/stripe/thin`
 - `/dashboard/payments` — "Get paid" card → status (pending verification / active) + "View payouts"; syncs flags on `?connect=return`
 
 ### Paid events gated on payouts
@@ -116,7 +117,7 @@ Model: free for hosts; Commons takes a platform fee on paid tickets (default 5%)
 - Webhook accepts the platform and Connect signing secrets; updates the pending booking by session id instead of inserting a second row; idempotent; email only after the booking is saved; handles `checkout.session.expired` (releases the spot) and `account.updated`
 
 ### Host transparency
-- Payments page: "Ticket sales (gross)", "Commons fees", per-row Member paid / Commons fee; exact net lives in Stripe Express
+- Payments page: "Ticket sales (gross)", "Commons fees", per-row Member paid / Commons fee; exact net lives in the host's Stripe dashboard
 - Event forms: "Who pays card processing fees?" toggle with live preview
 - Public pages: "AED 100 + processing fee" when passed on
 

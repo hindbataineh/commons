@@ -34,21 +34,46 @@ processing fee is debited from the host; Commons takes `communities.platform_fee
 | `STRIPE_SECRET_KEY` | Platform secret key |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for the **platform** webhook endpoint |
 | `STRIPE_CONNECT_WEBHOOK_SECRET` | Signing secret for the **Connect** webhook endpoint |
+| `STRIPE_THIN_WEBHOOK_SECRET` | Signing secret for the **v2 (thin) events** destination |
 | `NEXT_PUBLIC_SITE_URL` | Public origin, e.g. `https://commons-khaki.vercel.app` (Checkout + onboarding return URLs) |
+
+### Host accounts
+
+Hosts get **Accounts v2** connected accounts with the full Stripe dashboard
+(`dashboard: "full"`, `defaults.responsibilities.fees_collector: "stripe"`,
+`losses_collector: "stripe"`). The host pays Stripe's fees; Commons never does.
+Onboarding uses v2 Account Links. The payments page re-reads the account from Stripe on
+every load, so host status doesn't depend on webhooks.
 
 ### Stripe webhook endpoints
 
-Both point at `https://<site>/api/webhooks/stripe`; the route accepts either signing secret.
+`/api/webhooks/stripe` takes snapshot (v1) events and accepts either signing secret:
 
 1. **Platform endpoint** ("Events on your account") — `account.updated`
 2. **Connect endpoint** ("Events on connected accounts") — `checkout.session.completed`,
    `checkout.session.expired`, `account.updated`
 
 Checkout sessions live on the host's account, so `checkout.session.*` only arrive at the
-Connect endpoint. Locally:
+Connect endpoint.
+
+`/api/webhooks/stripe/thin` takes **thin (v2) events** from an event destination with
+"Events from: Your account" (v2 account events use this scope even for connected accounts):
+
+- `v2.core.account[requirements].updated`
+- `v2.core.account[configuration.merchant].capability_status_updated`
+- `v2.core.account[configuration.recipient].capability_status_updated`
+- `v2.core.account_link.returned`
+
+Locally (set both `STRIPE_CONNECT_WEBHOOK_SECRET` and `STRIPE_THIN_WEBHOOK_SECRET` to the
+secret the CLI prints):
 
 ```bash
-stripe listen --forward-to localhost:3000/api/webhooks/stripe --forward-connect-to localhost:3000/api/webhooks/stripe
+stripe listen \
+  --events checkout.session.completed,checkout.session.expired \
+  --forward-to localhost:3000/api/webhooks/stripe \
+  --forward-connect-to localhost:3000/api/webhooks/stripe \
+  --thin-events 'v2.core.account[requirements].updated,v2.core.account[configuration.merchant].capability_status_updated,v2.core.account[configuration.recipient].capability_status_updated,v2.core.account_link.returned' \
+  --forward-thin-to localhost:3000/api/webhooks/stripe/thin
 ```
 
 ## Learn More

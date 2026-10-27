@@ -1,4 +1,4 @@
-import type Stripe from "stripe";
+import { stripe } from "@/lib/stripe";
 import { createServiceClient } from "@/lib/supabase/server";
 
 export function siteUrl(req?: Request): string {
@@ -10,23 +10,51 @@ export function siteUrl(req?: Request): string {
   throw new Error("NEXT_PUBLIC_SITE_URL is not set");
 }
 
-export function connectFlags(account: Stripe.Account) {
+// Hosts are Accounts v2 connected accounts. Read them with these includes so
+// the capability statuses and requirements are in the response.
+const ACCOUNT_INCLUDE = ["configuration.merchant", "configuration.recipient", "requirements"] as const;
+
+export type ConnectAccount = Awaited<ReturnType<typeof stripe.v2.core.accounts.retrieve>>;
+
+export function retrieveConnectAccount(accountId: string) {
+  return stripe.v2.core.accounts.retrieve(accountId, { include: [...ACCOUNT_INCLUDE] });
+}
+
+/**
+ * Map a v2 account onto the host flags.
+ *  - charges: merchant card_payments capability is active
+ *  - payouts: stripe_balance.payouts is active (merchant, or recipient)
+ *  - details submitted: nothing the host still has to provide now (no
+ *    currently_due / past_due requirement awaiting the user). Stripe may
+ *    still be verifying, which shows as "pending" in the dashboard.
+ */
+export function connectFlags(account: ConnectAccount) {
+  const merchant = account.configuration?.merchant?.capabilities;
+  const recipient = account.configuration?.recipient?.capabilities;
+  const chargesEnabled = merchant?.card_payments?.status === "active";
+  const payoutsEnabled =
+    merchant?.stripe_balance?.payouts?.status === "active" ||
+    recipient?.stripe_balance?.payouts?.status === "active";
+  const outstanding = (account.requirements?.entries ?? []).some(
+    (entry) =>
+      entry.awaiting_action_from === "user" &&
+      (entry.minimum_deadline.status === "currently_due" || entry.minimum_deadline.status === "past_due")
+  );
   return {
-    stripe_charges_enabled: account.charges_enabled ?? false,
-    stripe_payouts_enabled: account.payouts_enabled ?? false,
-    stripe_details_submitted: account.details_submitted ?? false,
+    stripe_charges_enabled: chargesEnabled,
+    stripe_payouts_enabled: payoutsEnabled,
+    stripe_details_submitted: chargesEnabled || (!!account.requirements && !outstanding),
   };
 }
 
-/** Copy the connected account's status onto the host row with that account id. */
-export async function syncHostFromAccount(account: Stripe.Account) {
+/** Fetch the v2 account and copy its status onto the host row with that account id. */
+export async function syncHostFromAccount(accountId: string) {
+  const account = await retrieveConnectAccount(accountId);
+  const flags = connectFlags(account);
   const svc = createServiceClient();
-  const { error } = await svc
-    .from("hosts")
-    .update(connectFlags(account))
-    .eq("stripe_account_id", account.id);
+  const { error } = await svc.from("hosts").update(flags).eq("stripe_account_id", account.id);
   if (error) console.error("[connect] host sync error:", account.id, error);
-  return !error;
+  return flags;
 }
 
 /** Can this community's host take card payments right now? */

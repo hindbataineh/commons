@@ -21,31 +21,31 @@ export async function POST(req: NextRequest) {
     let accountId = host.stripe_account_id;
 
     if (!accountId) {
-      // Controller properties, never `type: "express"`: legacy Express makes the
-      // platform liable for losses and bills Stripe fees to the platform.
-      const account = await stripe.accounts.create({
-        country: "AE",
-        email: host.email,
-        controller: {
-          stripe_dashboard: { type: "express" },
-          fees: { payer: "account" },
-          losses: { payments: "stripe" },
-          requirement_collection: "stripe",
+      // Accounts v2 with the full Stripe dashboard: Stripe collects fees from the
+      // host and Stripe carries losses. Commons never pays Stripe fees.
+      const account = await stripe.v2.core.accounts.create({
+        contact_email: host.email,
+        dashboard: "full",
+        identity: { country: "AE" },
+        defaults: {
+          responsibilities: { fees_collector: "stripe", losses_collector: "stripe" },
         },
-        capabilities: {
-          card_payments: { requested: true },
-          transfers: { requested: true },
+        configuration: {
+          merchant: { capabilities: { card_payments: { requested: true } } },
+          recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } },
         },
+        include: ["defaults"],
         metadata: { host_id: host.id },
       });
 
-      console.log("[connect] account created", account.id, JSON.stringify(account.controller));
+      const responsibilities = account.defaults?.responsibilities;
+      console.log("[connect] account created", account.id, account.dashboard, JSON.stringify(responsibilities));
 
-      if (account.controller?.fees?.payer !== "account") {
-        console.error("[connect] unexpected fee payer", account.id, account.controller);
+      if (responsibilities?.fees_collector !== "stripe") {
+        console.error("[connect] unexpected fees collector", account.id, responsibilities);
         return NextResponse.json(
           {
-            error: `Stripe created account ${account.id} with fee payer "${account.controller?.fees?.payer}" instead of "account". Not continuing — contact support.`,
+            error: `Stripe created account ${account.id} with fees collector "${responsibilities?.fees_collector}" instead of "stripe". Not continuing — contact support.`,
           },
           { status: 500 }
         );
@@ -63,11 +63,16 @@ export async function POST(req: NextRequest) {
     }
 
     const base = siteUrl(req);
-    const link = await stripe.accountLinks.create({
+    const link = await stripe.v2.core.accountLinks.create({
       account: accountId,
-      type: "account_onboarding",
-      refresh_url: `${base}/dashboard/payments?connect=refresh`,
-      return_url: `${base}/dashboard/payments?connect=return`,
+      use_case: {
+        type: "account_onboarding",
+        account_onboarding: {
+          configurations: ["merchant", "recipient"],
+          refresh_url: `${base}/dashboard/payments?connect=refresh`,
+          return_url: `${base}/dashboard/payments?connect=return`,
+        },
+      },
     });
 
     return NextResponse.json({ url: link.url });

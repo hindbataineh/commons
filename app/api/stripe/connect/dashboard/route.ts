@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
-import { stripe } from "@/lib/stripe";
 
 // Reads the session cookie; never pre-render.
 export const dynamic = "force-dynamic";
 
-// One-time login link to the host's Stripe Express dashboard (payouts, fees, net).
+// Sends the host to their own Stripe dashboard (payouts, fees, net).
 export async function GET() {
   try {
     const supabase = await createClient();
@@ -23,8 +22,9 @@ export async function GET() {
       return NextResponse.json({ error: "Connect payouts first" }, { status: 400 });
     }
 
-    const link = await stripe.accounts.createLoginLink(host.stripe_account_id);
-    return NextResponse.json({ url: link.url });
+    // Hosts have full Stripe accounts: login links are Express-only, so send them
+    // to their own Stripe dashboard (they sign in with their Stripe credentials).
+    return NextResponse.json({ url: "https://dashboard.stripe.com/" });
   } catch (err) {
     console.error("[connect] login link error:", err);
     return NextResponse.json({ error: "Could not open Stripe dashboard" }, { status: 500 });

@@ -6,7 +6,7 @@ import { confirmPaidBooking } from "@/lib/bookings";
 import Stripe from "stripe";
 
 // Receives both Stripe webhook endpoints:
-//  - platform endpoint (STRIPE_WEBHOOK_SECRET): account.updated
+//  - platform endpoint (STRIPE_WEBHOOK_SECRET)
 //  - Connect endpoint (STRIPE_CONNECT_WEBHOOK_SECRET): events on connected accounts.
 //    Checkout runs as a direct charge on the host's account, so
 //    checkout.session.* arrive here with event.account set. Any Stripe API call
@@ -45,7 +45,14 @@ export async function POST(req: NextRequest) {
     case "checkout.session.expired":
       return handleCheckoutExpired(event.data.object as Stripe.Checkout.Session);
     case "account.updated":
-      await syncHostFromAccount(event.data.object as Stripe.Account);
+      // v2 host accounts still send v1 account.updated; the thin events at
+      // /api/webhooks/stripe/thin are the main signal. Re-read via v2 either way.
+      try {
+        await syncHostFromAccount((event.data.object as Stripe.Account).id);
+      } catch (err) {
+        console.error("[webhook] account sync error:", err);
+        return NextResponse.json({ error: "Account sync failed" }, { status: 500 });
+      }
       return NextResponse.json({ received: true });
     default:
       return NextResponse.json({ received: true });

@@ -3,8 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getCommunityForHost, getPaymentsData } from "@/lib/queries";
 import { formatPrice, formatShortDate } from "@/lib/utils";
 import { createServiceClient } from "@/lib/supabase/server";
-import { stripe } from "@/lib/stripe";
-import { connectFlags } from "@/lib/connect";
+import { syncHostFromAccount } from "@/lib/connect";
 import ConnectPanel from "./ConnectPanel";
 
 export default async function PaymentsPage({
@@ -35,12 +34,11 @@ export default async function PaymentsPage({
     stripe_details_submitted: host?.stripe_details_submitted ?? false,
   };
 
-  // Back from Stripe onboarding: sync status now rather than waiting for account.updated.
-  if (connect === "return" && host?.stripe_account_id) {
+  // Read the account from Stripe on every load (including the return from
+  // onboarding) so the status never depends on webhooks arriving.
+  if (host?.stripe_account_id) {
     try {
-      const account = await stripe.accounts.retrieve(host.stripe_account_id);
-      flags = connectFlags(account);
-      await svc.from("hosts").update(flags).eq("id", user.id);
+      flags = await syncHostFromAccount(host.stripe_account_id);
     } catch (err) {
       console.error("[payments] account sync error:", err);
     }
